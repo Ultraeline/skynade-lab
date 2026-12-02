@@ -1,0 +1,164 @@
+diff --git a/app.js b/app.js
+index 427d88e..435db44 100644
+--- a/app.js
++++ b/app.js
+@@ -4,6 +4,7 @@
+   const S=SkySim, R=SkyRender, W=SkyWorld, Q=SkyRound, d=S.data, M=S.maps, rad=S.rad, clamp=S.clamp;
+   const B=SkyControls,P=SkyPing,G=SkyGamepad,input=B.input(),padState=G.create();
+   const ids=Object.keys(M),stage=$("stage"),surface=$("surface"),enemyBar=$("enemy-bar");
++  const preview=$("pages-preview"),sceneStatus=$("pages-status"),previewCaption=stage.querySelector(".preview-caption");
+   const aimAngle=$("aim-angle"),blastPoints=$("blast-points");
+   const ultimateShortcut=$("ultimate-shortcut");
+   $("ultimate-frame").src=SkyReferenceArt.ultimateFrame;
+@@ -53,6 +54,7 @@
+   const log=read("skynade.rounds.v1",[]);const records=Array.isArray(log)?log:[];
+   const deckByMap=new Map(),routesByRegion=new Map();let mapDeck=[],jumpQueued=false,pings=null,closeBindingEditor=null;
+   let mode="lobby",scene=null,geometry=null,zone=null,actor=null,game=null;
++  let readyScene=null,loadingScene=null,audioLoading=false;
+   let angle=0,pitch=0,clock=0,accumulator=0,lastFrame=performance.now(),dirty=true;
+   let locked=false,lockRequest=0,inputMode="等待进入训练",hintUntil=0,pointerDrag=null;
+   let prediction=null,predictionKey="",noticeTimer=null;
+@@ -136,16 +138,68 @@
+     if(index>=0)pending.splice(index,1);
+     createScene(scene.id,i);persist();
+   }
+-  function createScene(id,variant,seed=randomSeed()){
+-    const next=S.scenario(id,variant,seed);
++  function showSceneState(state,message=""){
++    stage.dataset.sceneState=state;
++    preview.hidden=state==="ready";
++    previewCaption.textContent=state==="ready"?"站位视角":"地图预览";
++    sceneStatus.textContent=message;sceneStatus.hidden=!message;
++    for(const button of [$("start"),$("preview-start")]){
++      button.disabled=state==="loading";
++      const label={preview:"加载场景",loading:"加载中…",error:"重试加载",ready:"开始训练"}[state];
++      button.innerHTML=icon("play")+label;
++    }
++  }
++  function prepareAudio(){
++    if(!settings.sound||SkyPages.audioReady||audioLoading)return;
++    audioLoading=true;
++    SkyPages.loadAudio().then(()=>{
++      if(mode==="play"&&settings.sound)wakeSound();
++    }).catch(error=>{
++      console.error(error);if(settings.sound)notice("音频加载失败，可在声音按钮重试。");
++    }).finally(()=>{audioLoading=false;});
++  }
++  function installScene(next){
+     const mesh=W.build(next,!renderer.gl),boundary=W.boundary(next);
+     if(mesh!==geometry){renderer.delete(geometry);renderer.shadow(mesh);}renderer.delete(zone);
+-    scene=next;geometry=mesh;zone=boundary;
+-    settings.map=id;refreshLounge();refreshLibrary();dirty=true;
++    geometry=mesh;zone=boundary;readyScene=next;dirty=true;
++    refreshLounge();showSceneState("ready");
++  }
++  function prepareScene(){
++    prepareAudio();
++    if(readyScene===scene)return true;
++    if(loadingScene===scene)return false;
++    const next=scene;
++    const failed=error=>{
++      console.error(error);showSceneState("error","场景加载失败，请重试。");
++    };
++    try{
++      const pending=SkyPages.selectScene(next.region);
++      if(!pending){installScene(next);return true;}
++      loadingScene=next;showSceneState("loading","正在加载「"+next.poi+"」的训练场景…");
++      pending.then(()=>{
++        if(scene===next)installScene(next);
++      }).catch(error=>{
++        if(scene===next)failed(error);
++      }).finally(()=>{
++        if(loadingScene===next)loadingScene=null;
++      });
++    }catch(error){failed(error);}
++    return false;
++  }
++  function createScene(id,variant,load=true){
++    scene=S.scenario(id,variant,randomSeed());
++    preview.src=SkyAtlas.maps[scene.region].crop;
++    settings.map=id;refreshLounge();refreshLibrary();
++    if(load)return prepareScene();
++    showSceneState("preview");
+   }
+   function reroll(allowMap){
+     const id=allowMap&&settings.shuffle?nextMap():scene.id;
+-    createScene(id,nextVariant(id));persist();
++    const ready=createScene(id,nextVariant(id));persist();return ready;
++  }
++  function nextRound(fromPad=false){
++    if(reroll(true))startRound(fromPad);
++    else leave();
+   }
+   function syncSettings(){
+     $("resolution").value=settings.resolution;if(!$("resolution").value){settings.resolution="auto";$("resolution").value="auto";}
+@@ -186,11 +240,16 @@
+       const card=document.createElement("button");card.type="button";card.className="map-card";card.dataset.id=id;card.setAttribute("aria-pressed","false");card.style.setProperty("--mapbg",M[id].palette[0]);
+       card.innerHTML='<img alt="" hidden><strong>'+M[id].name+'</strong><small>'+M[id].en+'</small>';
+       const thumb=card.querySelector("img");thumb.src=SkyAtlas.maps[id].crop;thumb.hidden=false;
+-      card.onclick=()=>{settings.shuffle=false;mapDeck=[];if(scene.id!==id)createScene(id,nextVariant(id));refreshLounge();persist();};roots.appendChild(card);
++      card.onclick=()=>{
++        settings.shuffle=false;mapDeck=[];
++        if(scene.id!==id)createScene(id,nextVariant(id));else prepareScene();
++        refreshLounge();persist();
++      };roots.appendChild(card);
+     }
+   }
+
+   function renderLounge(){
++    if(readyScene!==scene)return;
+     const cam=loungeCam(scene);renderer.begin(cam,scene.id,size.aspect);renderer.draw(geometry,[0,0,0],{ground:true});
+     renderer.draw(dummy,scene.target);renderer.end();dirty=false;
+   }
+@@ -358,6 +417,7 @@
+     }
+   }
+   function startRound(fromPad=false){
++    if(!prepareScene())return;
+     A.stop();wakeSound();A.play("draw");mode="play";clock=0;accumulator=0;lastFrame=performance.now();dropInput();clearPreview();
+     actor=S.player(scene);angle=scene.yaw;pitch=1.5*rad;
+     game=Q.create(scene.seed);pings=P.create();
+@@ -447,7 +507,7 @@
+       case "ping":if(!game.result)P.down(pings,clock,scene,camera());break;
+       case "pause":if(mode==="play")pause();else if(mode==="pause")resume();break;
+       case "retry":startRound();break;
+-      case "next":reroll(true);startRound();break;
++      case "next":nextRound();break;
+     }
+   }
+   function endInput(source,cancelled=false){
+@@ -479,7 +539,7 @@
+     }
+     if(mode!=="play"){
+       if(mode==="pause"&&pressed&(G.bit(0)|G.bit(9)))resume(true);
+-      else if(mode==="result"&&pressed&G.bit(0)){reroll(true);startRound(true);}
++      else if(mode==="result"&&pressed&G.bit(0))nextRound(true);
+       else if(pressed&G.bit(2))startRound(true);
+       else if(pressed&G.bit(1))leave();
+       return;
+@@ -642,11 +702,14 @@
+     b.onpointerup=b.onpointercancel=()=>endInput(source);
+   });
+   $("start").onclick=startRound;$("preview-start").onclick=startRound;$("game-pause").onclick=pause;
+-  $("round-main").onclick=()=>{if(mode==="pause")resume();else if(mode==="result"){reroll(true);startRound();}};
++  $("round-main").onclick=()=>{if(mode==="pause")resume();else if(mode==="result")nextRound();};
+   $("round-alt").onclick=startRound;$("round-leave").onclick=leave;
+   $("reroll").onclick=()=>reroll(false);
+   $("shuffle").onclick=()=>{settings.shuffle=!settings.shuffle;mapDeck=[];if(settings.shuffle)reroll(true);refreshLounge();persist();};
+-  $("sound").onclick=()=>{settings.sound=!settings.sound;persist();refreshLounge();A.setEnabled(settings.sound);if(settings.sound)wakeSound();};
++  $("sound").onclick=()=>{
++    settings.sound=!settings.sound;persist();refreshLounge();A.setEnabled(settings.sound);
++    if(settings.sound&&stage.dataset.sceneState!=="preview"){wakeSound();prepareAudio();}
++  };
+   $("expand").onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await stage.requestFullscreen();}catch{notice("浏览器限制了全屏，可在独立窗口打开练习场。");}};
+   $("resolution").onchange=e=>{settings.resolution=e.target.value;syncSettings();persist();resize();};
+   $("fit").onchange=e=>{settings.fit=e.target.value;persist();resize();};
+@@ -808,6 +871,6 @@
+   $("sheet-close").onclick=()=>sheet.close();sheet.addEventListener("click",e=>{if(e.target===sheet){const a=sheet.getBoundingClientRect();if(e.clientX<a.left||e.clientX>a.right||e.clientY<a.top||e.clientY>a.bottom)sheet.close();}});
+   new ResizeObserver(()=>{resize();if(mode!=="lobby"&&game)renderGame();}).observe(stage);
+   window.addEventListener("resize",resize);
+-  makeCards();syncSettings();syncControls();createScene(settings.map,nextVariant(settings.map));resize();renderLounge();
+-  $("start").disabled=false;requestAnimationFrame(loop);
++  makeCards();syncSettings();syncControls();createScene(settings.map,nextVariant(settings.map),false);resize();
++  requestAnimationFrame(loop);
+ })();

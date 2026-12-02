@@ -16,11 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v5
-      - name: Unpack the published site
-        run: |
-          mkdir -p _site
-          gzip -dc index.html.gz > _site/index.html
-          sha256sum _site/index.html
+      - name: Build the online edition
+        run: node pages/build.cjs
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site

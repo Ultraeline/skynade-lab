@@ -1,0 +1,24 @@
+#pages-preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+#pages-status {
+  position: absolute;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 4px;
+  background: #182026eb;
+  color: #fff;
+  font-size: 14px;
+  text-align: center;
+}
